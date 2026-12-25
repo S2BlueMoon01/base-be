@@ -106,7 +106,7 @@ jobs:
           '
       - name: Upload coverage artifact
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: coverage-report
           path: coverage
@@ -179,7 +179,7 @@ jobs:
           test -f dist/main.js
           test -f dist/worker.js
       - name: Upload build artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: dist
           path: dist
