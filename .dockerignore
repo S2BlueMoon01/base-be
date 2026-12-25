@@ -1,0 +1,41 @@
+# Version control and CI metadata
+.git
+.gitignore
+.gitattributes
+.github
+.husky
+.gitmessage
+.gitleaks.toml
+
+# Local dependencies and build artifacts
+node_modules
+dist
+coverage
+.vitest
+*.tsbuildinfo
+*.log
+
+# Local environment and editor state
+.env
+.env.*
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+
+# Tooling and documentation not required to build the image
+docs
+test
+scripts
+docker
+README.md
+CONTRIBUTING.md
+knip.json
+eslint.config.mjs
+commitlint.config.mjs
+.editorconfig
+.prettierignore
+.prettierrc.json
+vitest.config.mjs
+vitest.integration.config.mjs
+vitest.e2e.config.mjs
