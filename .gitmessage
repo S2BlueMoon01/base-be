@@ -1,0 +1,20 @@
+# ---------------------------------------------------------------------------
+# Commit message guideline (Conventional Commits)
+#
+#   <type>(<scope>): <subject>
+#
+#   [optional body]
+#   [optional footer(s)]
+#
+# Types: feat fix docs style refactor perf test build ci chore revert
+# Scopes (examples): auth roles users audit files cache db infra config test ci docs deps
+#
+# The subject must be imperative, lowercase, and <= 100 characters total header.
+#
+# Examples:
+#   feat(auth): add refresh token rotation with reuse detection
+#   fix(cache): invalidate role list on permission update
+#   test(integration): cover rate limit 429 with real redis
+#
+# Breaking changes: add `!` after type/scope and a `BREAKING CHANGE:` footer.
+# ---------------------------------------------------------------------------

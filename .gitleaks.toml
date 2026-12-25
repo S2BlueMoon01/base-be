@@ -1,0 +1,22 @@
+title = "gitleaks config for base-be"
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Test fixtures and docs examples with placeholder secrets"
+paths = [
+  '''test/.*''',
+  '''docs/.*''',
+  '''.*\.md''',
+  '''\.env\.example''',
+  '''docker-compose\.yml''',
+  '''README\.md''',
+  '''CONTRIBUTING\.md''',
+]
+
+[[rules]]
+id = "generic-api-key-strict"
+description = "Detect long random-looking secret values assigned to sensitive names"
+regex = '''(?i)(secret|password|passwd|pwd|api[_-]?key|token|private[_-]?key)\s*[:=]\s*['"]([A-Za-z0-9_\-+/=]{32,})['"]'''
+secretGroup = 2
+tags = ["secret", "generic"]
