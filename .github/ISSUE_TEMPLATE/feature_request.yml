@@ -1,0 +1,40 @@
+name: Feature request
+description: Đề xuất tính năng hoặc cải tiến
+title: 'feat: '
+labels: ['enhancement']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Cảm ơn bạn đã đóng góp ý tưởng. Vui lòng mô tả rõ vấn đề và phạm vi mong muốn.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Vấn đề / nhu cầu
+      description: Tình huống hiện tại gây khó khăn gì?
+    validations:
+      required: true
+  - type: textarea
+    id: solution
+    attributes:
+      label: Giải pháp đề xuất
+      description: Mô tả hành vi mong muốn, API hoặc thay đổi kiến trúc nếu có.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Phương án thay thế đã cân nhắc
+  - type: textarea
+    id: scope
+    attributes:
+      label: Phạm vi ảnh hưởng
+      description: Module, API, schema, vận hành hoặc bảo mật liên quan.
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Cam kết
+      options:
+        - label: Tôi đã kiểm tra không có issue trùng lặp
+          required: true
+        - label: Tôi sẵn sàng gửi PR kèm test và tài liệu nếu đề xuất được chấp nhận

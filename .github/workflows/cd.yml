@@ -1,0 +1,391 @@
+name: CD
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: '22'
+  PNPM_VERSION: '12.21.0'
+  DOCKER_PLATFORMS: linux/amd64,linux/arm64
+
+jobs:
+  prepare:
+    name: Prepare build metadata
+    runs-on: ubuntu-latest
+    outputs:
+      image: ${{ steps.meta.outputs.image }}
+      is_main: ${{ steps.meta.outputs.is_main }}
+      is_release_tag: ${{ steps.meta.outputs.is_release_tag }}
+    steps:
+      - name: Resolve image name and ref type
+        id: meta
+        run: |
+          echo "image=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
+          if [[ "$GITHUB_REF" == refs/heads/main ]]; then
+            echo "is_main=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_main=false" >> "$GITHUB_OUTPUT"
+          fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            echo "is_release_tag=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "is_release_tag=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  verify:
+    name: Verify source
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Generate Prisma client
+        run: pnpm prisma:generate
+      - name: Lint
+        run: pnpm lint
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Unit tests with coverage thresholds
+        run: pnpm test:cov
+
+  build-image:
+    name: Build multi-arch image by digest
+    needs: [prepare, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      digest: ${{ steps.build.outputs.digest }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: docker/setup-qemu-action@v3
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract OCI metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ needs.prepare.outputs.image }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+      - name: Build and push unsigned digest
+        id: build
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          platforms: ${{ env.DOCKER_PLATFORMS }}
+          labels: ${{ steps.meta.outputs.labels }}
+          outputs: type=image,name=${{ needs.prepare.outputs.image }},push-by-digest=true,name-canonical=true,push=true
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          build-args: |
+            OCI_SOURCE=${{ github.server_url }}/${{ github.repository }}
+            OCI_REVISION=${{ github.sha }}
+            OCI_VERSION=${{ steps.meta.outputs.version }}
+            OCI_CREATED=${{ steps.meta.outputs.created }}
+
+  image-scan:
+    name: Trivy image scan gate
+    needs: [prepare, build-image]
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Scan image digest with Trivy
+        uses: aquasecurity/trivy-action@0.30.0
+        env:
+          TRIVY_USERNAME: ${{ github.actor }}
+          TRIVY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          scan-type: image
+          image-ref: ${{ needs.prepare.outputs.image }}@${{ needs.build-image.outputs.digest }}
+          scanners: vuln
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: '1'
+          format: table
+
+  promote:
+    name: Promote scanned digest to release tags
+    needs: [prepare, build-image, image-scan]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tags: ${{ steps.meta.outputs.tags }}
+    steps:
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - name: Extract release tags
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ needs.prepare.outputs.image }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha,prefix=sha-,format=long
+            type=raw,value=latest,enable={{is_default_branch}}
+      - name: Create tagged manifests from the scanned digest
+        env:
+          IMAGE: ${{ needs.prepare.outputs.image }}
+          DIGEST: ${{ needs.build-image.outputs.digest }}
+        run: |
+          TAGS=$(jq -cr '.tags | map("-t " + .) | join(" ")' <<< "$DOCKER_METADATA_OUTPUT_JSON")
+          docker buildx imagetools create $TAGS "${IMAGE}@${DIGEST}"
+
+  migrate-staging:
+    name: Migrate staging database
+    needs: [prepare, promote]
+    if: needs.prepare.outputs.is_main == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: staging
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Apply Prisma migrations
+        run: pnpm prisma:migrate:deploy
+        env:
+          DATABASE_URL: ${{ secrets.STAGING_DATABASE_URL }}
+
+  deploy-staging:
+    name: Deploy staging
+    needs: [prepare, build-image, promote, migrate-staging]
+    if: needs.prepare.outputs.is_main == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_APP_URL }}
+    steps:
+      - name: Pull scanned image and restart API + worker over SSH (template)
+        uses: appleboy/ssh-action@v1
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_REF: ${{ needs.prepare.outputs.image }}@${{ needs.build-image.outputs.digest }}
+          ENV_FILE: ${{ vars.STAGING_ENV_FILE }}
+          ACTOR: ${{ github.actor }}
+        with:
+          host: ${{ secrets.STAGING_DEPLOY_HOST }}
+          username: ${{ secrets.STAGING_DEPLOY_USER }}
+          key: ${{ secrets.STAGING_DEPLOY_SSH_KEY }}
+          envs: GHCR_TOKEN,IMAGE_REF,ENV_FILE,ACTOR
+          script: |
+            set -euo pipefail
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+            docker pull "$IMAGE_REF"
+            docker rm -f base-be || true
+            docker run -d --name base-be --restart unless-stopped \
+              --env-file "$ENV_FILE" -p 3000:3000 "$IMAGE_REF"
+            docker rm -f base-be-worker || true
+            docker run -d --name base-be-worker --restart unless-stopped \
+              --env-file "$ENV_FILE" "$IMAGE_REF" node dist/worker.js
+            docker image prune -f
+
+  smoke-staging:
+    name: Smoke test staging
+    needs: [prepare, build-image, promote, deploy-staging]
+    if: needs.prepare.outputs.is_main == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: staging
+      url: ${{ vars.STAGING_APP_URL }}
+    steps:
+      - name: Check liveness and readiness
+        env:
+          BASE_URL: ${{ vars.STAGING_APP_URL }}
+        run: |
+          test -n "$BASE_URL"
+          curl -fsS --retry 10 --retry-delay 3 --retry-connrefused "$BASE_URL/health" | tee /tmp/health.json
+          curl -fsS --retry 10 --retry-delay 3 --retry-connrefused "$BASE_URL/health/ready" | tee /tmp/ready.json
+          grep -q '"status":"ok"' /tmp/health.json
+          grep -q '"status":"ok"' /tmp/ready.json
+      - name: Write deployment summary and rollback steps
+        if: always()
+        run: |
+          {
+            echo "## Staging deployment"
+            echo ""
+            echo "- Image: \`${{ needs.prepare.outputs.image }}@${{ needs.build-image.outputs.digest }}\`"
+            echo "- Version tag: \`${{ needs.promote.outputs.version }}\`"
+            echo ""
+            echo "### Rollback"
+            echo ""
+            echo "Re-run this workflow from the previous good commit on \`main\`, or pin the previous digest in the deploy job."
+            echo "For manual rollback see \`docs/RUNBOOK.md\` (mục Rollback)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  migrate-production:
+    name: Migrate production database
+    needs: [prepare, promote]
+    if: needs.prepare.outputs.is_release_tag == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+      - name: Apply Prisma migrations
+        run: pnpm prisma:migrate:deploy
+        env:
+          DATABASE_URL: ${{ secrets.PROD_DATABASE_URL }}
+
+  deploy-production:
+    name: Deploy production
+    needs: [prepare, build-image, promote, migrate-production]
+    if: needs.prepare.outputs.is_release_tag == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    environment:
+      name: production
+      url: ${{ vars.PROD_APP_URL }}
+    steps:
+      - name: Pull scanned image and restart API + worker over SSH (template)
+        uses: appleboy/ssh-action@v1
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          IMAGE_REF: ${{ needs.prepare.outputs.image }}@${{ needs.build-image.outputs.digest }}
+          ENV_FILE: ${{ vars.PROD_ENV_FILE }}
+          ACTOR: ${{ github.actor }}
+        with:
+          host: ${{ secrets.PROD_DEPLOY_HOST }}
+          username: ${{ secrets.PROD_DEPLOY_USER }}
+          key: ${{ secrets.PROD_DEPLOY_SSH_KEY }}
+          envs: GHCR_TOKEN,IMAGE_REF,ENV_FILE,ACTOR
+          script: |
+            set -euo pipefail
+            echo "$GHCR_TOKEN" | docker login ghcr.io -u "$ACTOR" --password-stdin
+            docker pull "$IMAGE_REF"
+            docker rm -f base-be || true
+            docker run -d --name base-be --restart unless-stopped \
+              --env-file "$ENV_FILE" -p 3000:3000 "$IMAGE_REF"
+            docker rm -f base-be-worker || true
+            docker run -d --name base-be-worker --restart unless-stopped \
+              --env-file "$ENV_FILE" "$IMAGE_REF" node dist/worker.js
+            docker image prune -f
+
+  smoke-production:
+    name: Smoke test production
+    needs: [prepare, build-image, promote, deploy-production]
+    if: needs.prepare.outputs.is_release_tag == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: production
+      url: ${{ vars.PROD_APP_URL }}
+    steps:
+      - name: Check liveness and readiness
+        env:
+          BASE_URL: ${{ vars.PROD_APP_URL }}
+        run: |
+          test -n "$BASE_URL"
+          curl -fsS --retry 10 --retry-delay 3 --retry-connrefused "$BASE_URL/health" | tee /tmp/health.json
+          curl -fsS --retry 10 --retry-delay 3 --retry-connrefused "$BASE_URL/health/ready" | tee /tmp/ready.json
+          grep -q '"status":"ok"' /tmp/health.json
+          grep -q '"status":"ok"' /tmp/ready.json
+      - name: Write deployment summary and rollback steps
+        if: always()
+        run: |
+          {
+            echo "## Production deployment"
+            echo ""
+            echo "- Image: \`${{ needs.prepare.outputs.image }}@${{ needs.build-image.outputs.digest }}\`"
+            echo "- Version tag: \`${{ needs.promote.outputs.version }}\`"
+            echo ""
+            echo "### Rollback"
+            echo ""
+            echo "Re-run this workflow from the previous release tag, or pin the previous digest in the deploy job."
+            echo "For manual rollback see \`docs/RUNBOOK.md\` (mục Rollback)."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  release:
+    name: Semantic release (tag + changelog)
+    needs: [verify, promote]
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+      issues: write
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+      - name: Run semantic-release
+        uses: cycjimmy/semantic-release-action@v4
+        env:
+          GITHUB_TOKEN: ${{ secrets.RELEASE_TOKEN || secrets.GITHUB_TOKEN }}
+        with:
+          extra_plugins: |
+            @semantic-release/changelog
+            @semantic-release/git
+            @semantic-release/npm

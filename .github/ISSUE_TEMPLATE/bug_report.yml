@@ -1,0 +1,70 @@
+name: Bug report
+description: Báo cáo lỗi hoặc hành vi sai trong base-be
+title: 'bug: '
+labels: ['bug']
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Cảm ơn bạn đã báo lỗi. Vui lòng điền càng đầy đủ càng tốt và **không đính kèm secret, token hoặc dữ liệu cá nhân**.
+  - type: textarea
+    id: summary
+    attributes:
+      label: Mô tả lỗi
+      description: Chuyện gì đã xảy ra?
+      placeholder: Mô tả ngắn gọn hành vi sai và kết quả mong đợi.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Các bước tái hiện
+      placeholder: |
+        1. Gọi endpoint ...
+        2. Với payload ...
+        3. Nhận được ...
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Kết quả mong đợi
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Log / requestId / lỗi liên quan
+      description: Đã xóa secret và thông tin nhạy cảm chưa?
+      render: shell
+  - type: input
+    id: version
+    attributes:
+      label: Phiên bản hoặc commit
+      placeholder: '0.1.0 / abc1234'
+  - type: dropdown
+    id: environment
+    attributes:
+      label: Môi trường
+      options:
+        - local (pnpm dev)
+        - docker compose
+        - staging
+        - production
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Khu vực ảnh hưởng
+      options:
+        - auth / RBAC
+        - users / roles / audit
+        - files / storage
+        - cache / rate limit / idempotency
+        - queue / mail
+        - observability / health / metrics
+        - build / docker / CI-CD
+        - Khác
+    validations:
+      required: true
